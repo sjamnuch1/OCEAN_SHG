@@ -1,0 +1,224 @@
+OCEAN core–core SHG response
+===========================
+
+Use this workflow after completing the OCEAN ground-state and core-edge
+preparation. Both propagations use the core BSE Hamiltonian. The final
+table contains the complex T1 contribution for one tensor component.
+The BaTiO3 Ti 2p calculation illustrates the file names and energy scales.
+
+Prepare and submit
+------------------
+Start in a dedicated, writable child of the completed OCEAN run, such as
+SHG_fresh. This example uses the Ti 2p edge and produces 81 energy pairs.
+Run the Perl command once per scan. Check the output before submitting.
+
+    code=${SHG_CODE:-$HOME/Perlmutter/OCEAN/SHG_core_realspace2}
+    bin=${SHG_BIN:-$code/../bin}
+    perl "$code/prepare_shg.pl" --root .. --target . \
+        --component ZZZ --edge-index 1 --edge-energy 456 \
+        --energy-range -5 15 0.25 --ocean-bin "$bin" --force > stage.log 2>&1
+
+    tail stage.log
+    cat runlist shg_stage.json
+    head -n 9 bse.in
+    head -n 5 energy_pairs.txt
+    tail -n 1 energy_pairs.txt
+
+After preparation succeeds and the inputs look correct, submit from
+that same directory.
+
+    sbatch job.sh
+
+For a new scan, create another child of the OCEAN run, for example
+SHG_test. Change into it and repeat the Perl command with the new scan
+parameters. You can use the existing job script from there.
+
+    sbatch ../SHG_fresh/job.sh
+
+job.sh runs steps 3–6 below in the submission directory. Its Slurm log
+records the production path, timestamps, elapsed time and exit status.
+It validates the staged inputs before launching MPI and leaves them
+unchanged. A rerun replaces matching outputs. Use the current manifests
+and table because files from a longer scan may remain. Allow several GiB
+for local caches. Keep the relative links to ../PREP/BSE intact.
+
+Defaults are one CPU node, 64 MPI ranks, one thread per rank, regular
+QOS, 6 h 30 min and your default account. The job uses Python 3 to check
+inputs and loads cudatoolkit/12.4. For a different installation export
+SHG_CODE before preparation and submission, and SHG_BIN for staging.
+
+1. Stage one core edge and polarization
+---------------------------------------
+Stage only into a fresh directory. The target already exists because you
+created it before submitting, so prepare_shg.pl needs --force to write
+there. Keep the completed OCEAN run in the parent directory with Common,
+DFT, OPF, PREP/BSE and SCREEN available. The script checks the calculation
+mode and stage metadata, constructs the photon input, and calls
+stage_core_xas.pl to prepare a single core XAS right-hand side.
+
+Inspect the configured edges from the submission directory.
+
+    python3 -c 'import json; d=json.load(open("../Common/postDefaultsOceanDatafile")); print(*enumerate(d["calc"]["edges"],1),sep="\n")'
+
+Preview staging without changing files.
+
+    perl "$code/prepare_shg.pl" --root .. --target . \
+        --component ZZZ --edge-index 1 --edge-energy 456 \
+        --energy-range -5 15 0.25 --ocean-bin "$bin" --dry-run
+
+The preview reports the paths, polarization, edge, point count and first
+GMRES endpoints. Use the preparation command above to write the inputs.
+
+    --root        Completed OCEAN run containing the upstream stages.
+    --target      Direct child where this response will be calculated.
+    --component   Axes abc. The initial dipole is c, the position
+                  operator is b, and the final dipole is a.
+    --edge-index  Position in calc.edges starting at 1. Check the atom
+                  and shell in runlist after staging.
+    --edge-energy Nominal edge magnitude B in eV. Either sign is accepted.
+    --energy-range MIN MAX STEP sets the final detunings in eV, with
+                  MAX >= MIN and positive spacing.
+    --ocean-bin   OCEAN support directory containing meljtv.x.
+    --dry-run     Validate the setup without invoking the staging helper.
+    --force       Allow the helper to refresh files in the existing target.
+
+Expected files include shg_stage.json, shg_component, photon1, runlist,
+bse.in and wavefunction links into PREP/BSE. For the Ti example, look for
+z z z in shg_component and 22 2 1 Ti 2p in runlist. The inferred 0 eV
+in photon1 is a staging parameter independent of --edge-energy.
+Omitting both scan options retains the old staging-only behavior. This
+does not prepare the paired grid required for job.sh.
+
+2. Choose the energy pairs
+--------------------------
+Identify the nominal core level for the selected atom and shell from a
+calibrated edge position or a documented binding energy referenced to
+the Fermi level. Record the reference used. The edge index alone does
+not determine this energy. The completed Ti 2p run used a nominal
+456 eV edge. Treat that value as an example specific to this setup.
+
+Set the Fermi reference to zero and write the core level as -B, where
+B is positive. Choose a final energy Delta near the Fermi level, for
+example -5 to +15 eV. The first excitation reaches the midpoint between
+-B and Delta. The two GMRES inputs and physical photon energy are
+
+    first GMRES energy      = (Delta - B) / 2
+    second GMRES energy     = Delta
+    incident photon energy  = (B + Delta) / 2
+
+The solver energies are offsets relative to the nominal transition edge.
+The physical second-harmonic photon energy is B + Delta. A negative
+first GMRES input is therefore consistent with a positive photon energy.
+
+This convention assumes B is the offset appropriate to the internal
+Hamiltonian. Check the actual core shift and energy zero for a new run.
+The preparation script uses the supplied offset without calibrating it.
+
+prepare_shg.pl writes energy_pairs.txt in the following column order.
+If the spacing does not divide the interval, the last point falls below
+the requested maximum. shg_stage.json records the nominal edge, requested
+range and actual count. The job checks both files against bse.in.
+
+    Delta (eV)    GMRES 1 (eV)    GMRES 2 (eV)    photon (eV)
+        -5.00        -230.500          -5.00         225.500
+        -4.75        -230.375          -4.75         225.625
+         0.00        -228.000           0.00         228.000
+        15.00        -220.500          15.00         235.500
+
+The first spacing is 0.125 eV. The example runs from -230.5 to -220.5 eV.
+prepare_shg.pl preserves the first four native lines of bse.in, including
+the projector, spin-orbit data, inv and the GMRES settings. It replaces
+only the energy grid with list, the point count and column 2 above.
+Depth, broadening, preconditioner and squared residual tolerance come
+from the standard OCEAN setup. To change the scan, rerun preparation.
+
+The commands in steps 3–6 explain what job.sh does on compute nodes.
+There is no need to run them manually after submitting the job.
+
+3. Build the first core response
+--------------------------------
+    srun -n 64 "$code/shg_xc_minus.x" > OUT
+
+This program constructs the c-polarized dipole d_c and solves the core
+BSE linear system at every first energy. It stores each solution X_c
+so the next stage can reuse it. For ZZZ, expect shg_cache_d_core_z.bin,
+shg_cache_Gm_core_w_z_000001.bin and subsequent numbered vectors.
+shg_xc_minus_core_z.info lists the energies, residuals and vector names.
+Check for XC_MINUS_COMPLETE and energy_count 81 in the example scan.
+
+4. Apply the intermediate position operator
+-------------------------------------------
+    srun -n 64 "$code/shg_rbxc_core.x" shg_xc_minus_core_z.info > OUT2
+
+The program applies the b component of the electron–core-hole position
+operator to each X_c using a covariant central difference. It writes
+shg_rbxc_core_zz.info and one binary per energy. Look for RBXC_COMPLETE.
+Each RbXc row gives the index in column 4, first energy in eV in column 6
+and the resulting vector filename in the last column. The job checks the
+index and energy against energy_pairs.txt before the second solve.
+
+5. Solve at the final energy
+----------------------------
+The following commands illustrate the first point of the ZZZ example.
+
+    rb=shg_rbxc_core_zz.info
+    vec=$(awk '$1=="RbXc" && $4==1 {print $NF}' "$rb")
+    y=shg_cache_Y1_core_zz_000001.bin
+    srun -n 64 "$code/shg_y1_core.x" "$rb" "$vec" -5.00 "$y" > OUT2_1
+
+The arguments supply the manifest, the matching R_b X_c vector, the
+second GMRES energy in eV and the output path. The program solves for
+Y1_bc using R_b X_c as the source. Expect the binary, its .bin.info file
+with Y1_COMPLETE, and a solver log OUT2_1. The job takes the next target
+from column 3 of energy_pairs.txt for each successive vector.
+
+6. Contract with the outgoing dipole and collect the spectrum
+------------------------------------------------------------
+    "$code/shg_t1_contract.x" shg_xc_minus_core_z.info \
+        shg_cache_d_core_z.bin "$y.info" "$y" E_1.out
+
+The serial program reads the dipole manifest and vector, then the Y1
+manifest and vector. It evaluates T1_abc = sum_i conj(d_a[i]) Y1_bc[i].
+E_1.out contains T1_COMPLETE, the energy pair, real and imaginary parts,
+magnitude and phase. Steps 5 and 6 repeat in increasing energy order.
+
+When a differs from c, first generate a matching dipole in a sibling
+calculation with right axis a. For example, for XZZ use a completed XXX
+run for the same site, edge, bands, mesh and wavefunctions. Prepare
+the new scan with --component XZZ in its own directory. Set
+SHG_LEFT_DIR to its directory, for example
+
+    export SHG_LEFT_DIR=../SHG_XXX
+    sbatch job.sh
+
+The final T1.txt has four columns in this order.
+
+    target detuning (eV)    Re T1    Im T1    |T1|
+
+These are raw OCEAN vector contractions with no additional 1/Nk factor
+or susceptibility prefactor. A full physical chi^(2) requires additional
+terms and normalization. T1.partial contains completed rows during the
+scan. Check the current Slurm exit status before using T1.txt on a rerun.
+
+7. Check the completed calculation
+-----------------------------------
+    cat runlist
+    head -n 10 bse.in
+    wc -l T1.txt
+    head -1 T1.txt
+    tail -1 T1.txt
+    awk '$1=="Gminus_omega" {print $3,$5,$6*$6}' shg_xc_minus_core_z.info
+    grep -E 'source_index|target_energy_ev|normalized_residual_norm|gmres_tolerance' \
+        shg_cache_Y1_core_zz_000001.bin.info
+
+Check the actual site, grid endpoints, number of rows and energy pairing.
+Inspect both solves across the scan. Compare the square of each normalized
+residual with the configured squared tolerance, and review OUT and OUT2_i
+for solver warnings. Completion markers alone do not establish convergence.
+
+The completed BaTiO3 SHG_core example goes farther, to +30 eV. It has
+141 points and first energies from -230.5 to -213 eV. Its CHI2_2p.txt
+uses the same four columns. At -5 eV its raw T1 is approximately
+-449.470529 - 11.957399 i, with magnitude 449.629554. Use this to
+recognize the output format. Other edges and components will differ.
+The production script reads no files from that example directory.

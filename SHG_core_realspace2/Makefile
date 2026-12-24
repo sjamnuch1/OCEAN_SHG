@@ -32,6 +32,7 @@ OCEAN_OBJECTS = \
 	$(OCEAN_DIR)/OCEAN_timekeeper.o \
 	$(OCEAN_DIR)/OCEAN_invdrv.o \
 	$(OCEAN_DIR)/OCEAN_val_energy.o \
+	$(OCEAN_DIR)/OCEAN_val_occupations.o \
 	$(OCEAN_DIR)/OCEAN_read_tmels.o \
 	$(OCEAN_DIR)/OCEAN_val_states.o \
 	$(OCEAN_DIR)/OCEAN_bubble.o \

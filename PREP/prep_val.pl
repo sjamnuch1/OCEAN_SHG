@@ -396,10 +396,10 @@ unless( $newPrepData->{'bse'}->{'complete'} )
   }
 
 
-  #print "$newPrepData->{'computer'}->{'para_prefix'} $ENV{'OCEAN_BIN'}/ocean_prep.x > ocean_prep.log 2>&1\n";
-  print "srun -n 1 $ENV{'OCEAN_BIN'}/ocean_prep.x > ocean_prep.log 2>&1\n";
-  #system("$newPrepData->{'computer'}->{'para_prefix'} $ENV{'OCEAN_BIN'}/ocean_prep.x > ocean_prep.log 2>&1" );
-  system("srun -n 1 $ENV{'OCEAN_BIN'}/ocean_prep.x > ocean_prep.log 2>&1" );
+  print "$newPrepData->{'computer'}->{'para_prefix'} $ENV{'OCEAN_BIN'}/ocean_prep.x > ocean_prep.log 2>&1\n";
+  #print "srun -n 1 $ENV{'OCEAN_BIN'}/ocean_prep.x > ocean_prep.log 2>&1\n";
+  system("$newPrepData->{'computer'}->{'para_prefix'} $ENV{'OCEAN_BIN'}/ocean_prep.x > ocean_prep.log 2>&1" );
+  #system("srun -n 1 $ENV{'OCEAN_BIN'}/ocean_prep.x > ocean_prep.log 2>&1" );
   if ($? == -1) {
       print "failed to execute: $!\n";
       die;

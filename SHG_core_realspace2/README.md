@@ -207,8 +207,13 @@ mpirun -np 4 /path/to/OCEAN/SHG_core_realspace2/shg_y1_core.x \
   shg_cache_Y1_core_yz_000001.bin
 ```
 
-For an SHG T1 point, set `TARGET_ENERGY_EV` to twice the source energy in
-the selected RbXc row. The program writes a `.info` file beside the Y1 vector.
+For equal-photon SHG T1 in the edge-relative GMRES convention, choose the
+physical edge energy for this core excitation and set `TARGET_ENERGY_EV` to
+`2 * source_energy_ev + edge_energy_ev`, where `source_energy_ev` comes from
+the selected RbXc row. The edge energy is user supplied; this program does not
+infer or validate it. Its log and Y1 manifest record the first and second
+GMRES energies, their difference, and the edge implied by their pairing for
+inspection. The program writes a `.info` file beside the Y1 vector.
 The link-based RbXc manifest and its `shg_cache_R_y_...` vector are also
 accepted.
 

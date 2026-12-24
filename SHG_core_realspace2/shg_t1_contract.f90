@@ -1,6 +1,6 @@
 ! Standalone final contraction for the first core-SHG time ordering.
 !
-!   T1_abc(omega) = <d_core^a | Y1_bc(2 omega;omega)>
+!   T1_abc = <d_core^a | Y1_bc(target;source)>
 !                 = sum_i conjg(d_a(i))*Y_bc(i)
 !
 ! Both vectors must be raw complex(real64) streams written in
@@ -43,8 +43,6 @@ program shg_t1_contract
     real(real64) :: target_energy_hartree = 0.0_real64
     real(real64) :: target_energy_ev = 0.0_real64
     real(real64) :: eta_hartree = 0.0_real64
-    logical :: target_is_two_omega = .false.
-    logical :: have_target_flag = .false.
     logical :: have_dimensions = .false.
     logical :: have_kmesh = .false.
     logical :: have_znl = .false.
@@ -206,9 +204,6 @@ contains
           read(line,*,iostat=ios) key, info%target_energy_hartree
         case('target_energy_ev')
           read(line,*,iostat=ios) key, info%target_energy_ev
-        case('target_is_two_omega')
-          read(line,*,iostat=ios) key, info%target_is_two_omega
-          if (ios == 0) info%have_target_flag = .true.
         case('eta_hartree')
           read(line,*,iostat=ios) key, info%eta_hartree
         case('y1_norm')
@@ -291,11 +286,8 @@ contains
       call fatal('The Y manifest does not contain a positive y1_norm.')
 
     ! The photon indices need not match: d_a can use a different polarization
-    ! file from the d_c source that originally generated Y_bc.
-    if (ymeta%have_target_flag .and. .not. ymeta%target_is_two_omega) then
-      call warn('Y was not marked as an Omega=2*omega solve; the dot product is '// &
-                'still computed, but it is not the standard T1 SHG point.')
-    endif
+    ! file from the d_c source that originally generated Y_bc. Energy pairing
+    ! needs a user-specified edge, so this contraction makes no validity claim.
   end subroutine validate_manifests
 
 
@@ -525,8 +517,11 @@ contains
     write(unit,'(A,1X,ES24.16)') 'target_energy_hartree', &
                                  ymeta%target_energy_hartree
     write(unit,'(A,1X,ES24.16)') 'target_energy_ev', ymeta%target_energy_ev
-    if (ymeta%have_target_flag) &
-      write(unit,'(A,1X,L1)') 'target_is_two_omega', ymeta%target_is_two_omega
+    write(unit,'(A,1X,ES24.16)') 'energy_gain_ev', &
+         ymeta%target_energy_ev-ymeta%source_omega_ev
+    write(unit,'(A,1X,ES24.16)') 'pair_implied_edge_ev', &
+         ymeta%target_energy_ev-2.0_real64*ymeta%source_omega_ev
+    write(unit,'(A)') 'energy_pairing_note informational_edge_not_verified'
     write(unit,'(A,1X,ES24.16)') 'eta_hartree', ymeta%eta_hartree
     write(unit,'(A,1X,ES24.16)') 'dipole_norm_recomputed', norm_d
     write(unit,'(A,1X,ES24.16)') 'y1_norm_recomputed', norm_y

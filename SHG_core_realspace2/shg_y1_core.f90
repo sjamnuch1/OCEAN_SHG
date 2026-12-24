@@ -5,9 +5,10 @@
 !   [(Omega+i*eta) I - H_BSE^core] |Y_bc(Omega;omega)>
 !       = |R_b X_c^-(omega)>
 !
-! For the SHG T1 term, Omega=2*omega and
-!
-!   T1_abc(omega) = <d_core^a | Y_bc(2*omega;omega)>.
+! The source and target GMRES energies are recorded relative to the core edge.
+! An equal-photon pairing needs a separately chosen edge energy:
+!   target = 2*source + edge.
+! This executable records the implied edge but does not validate the pairing.
 !
 ! The input and output vectors are raw complex(DP) streams in the ordering
 ! returned by OCEAN_psi_vtor.  The companion RbXc manifest supplies the
@@ -446,11 +447,12 @@ program shg_y1_core
   real(DP) :: preconditioner_ha, convergence, initialization_source_norm
   real(DP) :: rhs_norm_squared, rhs_norm, y_norm_squared, y_norm
   real(DP) :: physical_residual, norm_difference
+  real(DP) :: energy_gain_ev, implied_edge_ev
   integer :: gmres_depth, source_index
   integer :: ierr, cleanup_ierr, mpi_ierr
   character(len=path_len) :: input_manifest, input_vector
   character(len=path_len) :: output_vector, output_manifest
-  logical :: eta_override, is_shg_target
+  logical :: eta_override
   logical :: mpi_started, timing_started, gmres_ready
   logical :: have_initialization_source, have_rhs, have_solution
 
@@ -512,21 +514,24 @@ program shg_y1_core
     goto 900
   endif
 
-  is_shg_target = abs(target_energy_ha-2.0_DP*info%omega_hartree(source_index)) &
-                  .le. max(1.0e-10_DP, 1.0e-8_DP*max(1.0_DP, &
-                  abs(target_energy_ha), abs(2.0_DP*info%omega_hartree(source_index))))
+  energy_gain_ev = target_energy_ev-info%omega_ev(source_index)
+  implied_edge_ev = target_energy_ev-2.0_DP*info%omega_ev(source_index)
 
   if (myid .eq. root) then
     write(6,'(A)') 'Standalone core-SHG T1 second-resolvent solve'
     write(6,'(A)') '  [(Omega+i*eta)I-H_BSE^core] Y_bc = R_b X_c^-(omega)'
     write(6,'(A,1X,A)') '  RbXc manifest:', trim(input_manifest)
     write(6,'(A,1X,A)') '  RbXc vector:  ', trim(input_vector)
-    write(6,'(A,F18.8,A)') '  source omega: ', info%omega_ev(source_index), ' eV'
-    write(6,'(A,F18.8,A)') '  target Omega: ', target_energy_ev, ' eV'
+    write(6,'(A)') '  Energy pairing (informational; edge not supplied):'
+    write(6,'(A,F18.8,A)') '    first GMRES energy relative to edge:  ', &
+         info%omega_ev(source_index), ' eV'
+    write(6,'(A,F18.8,A)') '    second GMRES energy relative to edge: ', &
+         target_energy_ev, ' eV'
+    write(6,'(A,F18.8,A)') '    energy gained between solves:         ', &
+         energy_gain_ev, ' eV'
+    write(6,'(A,F18.8,A)') '    edge implied by equal-photon pairing: ', &
+         implied_edge_ev, ' eV'
     write(6,'(A,F18.8,A)') '  broadening:   ', eta_ev, ' eV'
-    if (.not. is_shg_target) then
-      write(6,'(A)') '  NOTE: requested Omega differs from 2*source omega.'
-    endif
   endif
 
   call OCEAN_tk_init()
@@ -611,7 +616,7 @@ program shg_y1_core
        trim(input_vector), trim(output_vector), trim(output_manifest), &
        target_energy_ha, eta_ha, configured_eta_ha, preconditioner_ha, &
        convergence, gmres_depth, rhs_norm, y_norm, residual(1), &
-       physical_residual, iterations(1), is_shg_target, ierr)
+       physical_residual, iterations(1), ierr)
   if (ierr .ne. 0) goto 900
 
   if (myid .eq. root) then
@@ -728,7 +733,8 @@ contains
   subroutine print_usage()
     write(6,'(A)') 'Usage:'
     write(6,'(A)') '  shg_y1_core.x RBXC_MANIFEST RBXC_DUMP TARGET_ENERGY_EV [OUTPUT_BIN] [ETA_EV]'
-    write(6,'(A)') 'For T1_abc, set TARGET_ENERGY_EV = 2*omega_eV of the selected RbXc dump.'
+    write(6,'(A)') 'For equal-photon T1, use target = 2*source + user-chosen edge energy.'
+    write(6,'(A)') 'The implied edge is recorded for inspection; no edge is validated here.'
     write(6,'(A)') 'When omitted, ETA_EV is read from RBXC_MANIFEST.'
   end subroutine print_usage
 
@@ -838,8 +844,7 @@ contains
   subroutine write_output_manifest(sys, input, index, input_manifest_path, &
        input_vector_path, output_vector_path, manifest_path, target_ha, eta, &
        configured_eta, preconditioner, tolerance, depth, rbxc_norm, &
-       output_norm, normalized_residual, physical_residual_value, niter, &
-       target_is_two_omega, ierr)
+       output_norm, normalized_residual, physical_residual_value, niter, ierr)
     type(o_system), intent(in) :: sys
     type(SHG_rbxc_manifest), intent(in) :: input
     integer, intent(in) :: index, depth, niter
@@ -848,7 +853,6 @@ contains
     real(DP), intent(in) :: target_ha, eta, configured_eta, preconditioner
     real(DP), intent(in) :: tolerance, rbxc_norm, output_norm
     real(DP), intent(in) :: normalized_residual, physical_residual_value
-    logical, intent(in) :: target_is_two_omega
     integer, intent(inout) :: ierr
 
     integer :: ios, local_ierr, bcast_ierr
@@ -868,7 +872,7 @@ contains
         write(94,'(A,1X,A1)') 'right_axis', input%right_axis
         write(94,'(A)') 'equation Y1_bc=Gminus_core(Omega)*RbXc'
         write(94,'(A)') 'linear_system [(Omega+i*eta)I-H_BSE_core]Y1_bc=RbXc'
-        write(94,'(A)') 't1_contraction T1_abc=<d_core^a|Y1_bc_at_Omega=2omega>'
+        write(94,'(A)') 't1_contraction T1_abc=<d_core^a|Y1_bc>'
         write(94,'(A)') 'hamiltonian_sign -1'
         write(94,'(A)') 'binary_layout raw_complex_DP_stream_in_OCEAN_psi_vtor_order'
         write(94,'(A,1X,A)') 'input_rbxc_operator', trim(input%operator_label)
@@ -882,7 +886,11 @@ contains
         write(94,'(A,1X,ES24.16)') 'source_omega_ev', input%omega_ev(index)
         write(94,'(A,1X,ES24.16)') 'target_energy_hartree', target_ha
         write(94,'(A,1X,ES24.16)') 'target_energy_ev', target_ha*Hartree2eV
-        write(94,'(A,1X,L1)') 'target_is_two_omega', target_is_two_omega
+        write(94,'(A,1X,ES24.16)') 'energy_gain_ev', &
+             target_ha*Hartree2eV-input%omega_ev(index)
+        write(94,'(A,1X,ES24.16)') 'pair_implied_edge_ev', &
+             target_ha*Hartree2eV-2.0_DP*input%omega_ev(index)
+        write(94,'(A)') 'energy_pairing_note informational_edge_not_verified'
         write(94,'(A,1X,ES24.16)') 'eta_hartree', eta
         write(94,'(A,1X,ES24.16)') 'eta_ev', eta*Hartree2eV
         write(94,'(A,1X,ES24.16)') 'bse_in_eta_hartree', configured_eta

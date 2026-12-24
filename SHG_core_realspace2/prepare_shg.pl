@@ -14,6 +14,7 @@ use File::Spec;
 use FindBin;
 use Getopt::Long qw(GetOptions);
 use JSON::PP;
+use POSIX qw(isfinite);
 
 my $run_root;
 my $target;
@@ -21,6 +22,7 @@ my $component;
 my $ocean_bin;
 my $photon_energy;
 my $edge_index = 1;
+my ($edge_energy, @range);
 my $dry_run = 0;
 my $force = 0;
 my $help = 0;
@@ -30,6 +32,8 @@ GetOptions(
   'target=s'        => \$target,
   'component=s'     => \$component,
   'edge-index=i'    => \$edge_index,
+  'edge-energy=f'   => \$edge_energy,
+  'energy-range=f{3}' => \@range,
   'photon-energy=f' => \$photon_energy,
   'ocean-bin=s'     => \$ocean_bin,
   'dry-run!'        => \$dry_run,
@@ -37,6 +41,24 @@ GetOptions(
   'help|h'          => \$help,
 ) or usage(1);
 usage(0) if $help;
+die "Unexpected arguments: @ARGV\n" if @ARGV;
+
+# Keep legacy staging when no paired T1 grid was requested.
+my $grid;
+if (defined($edge_energy) || @range) {
+  die "Supply --edge-energy EV and --energy-range MIN MAX STEP together\n"
+    unless defined($edge_energy) && @range == 3;
+  die "Energy inputs must be finite\n" if grep { !isfinite($_) } ($edge_energy, @range);
+  $edge_energy = abs($edge_energy);
+  my ($min, $max, $step) = @range;
+  die "Edge energy must be nonzero, MIN <= MAX and STEP > 0\n"
+    unless $edge_energy > 0 && $min <= $max && $step > 0;
+  # The vector filenames use six digits. Use integer indices to avoid drift.
+  my $intervals = ($max - $min) / $step;
+  die "Grid exceeds 999999 points\n" if $intervals + 1e-10 >= 999999;
+  my $count = 1 + int($intervals + 1e-10);
+  $grid = { min => 0+$min, max => 0+$max, step => 0+$step, count => $count };
+}
 
 die "--component ABC is required\n" unless defined $component;
 $component = lc($component);
@@ -61,6 +83,9 @@ $run_root = abs_path($run_root)
   or die "Unable to resolve OCEAN run root '$run_root'\n";
 $target = File::Spec->catdir($run_root, 'SHG_core') unless defined $target;
 $target = File::Spec->rel2abs($target);
+$target = abs_path($target) // die "Cannot resolve target directory\n" if -e $target;
+die "Use a dedicated SHG target outside the OCEAN stages\n"
+  if basename($target) =~ /\A(?:Common|DFT|OPF|PREP|SCREEN|CNBSE)\z/;
 
 die "The SHG target must be a direct child of the completed run root\n"
   unless dirname($target) eq $run_root;
@@ -138,6 +163,12 @@ if ($dry_run) {
   print "  right axis:     $right_axis\n";
   print "  edge index:     $edge_index\n";
   print "  photon energy:  $photon_energy eV\n";
+  if ($grid) {
+    print "  edge energy:    $edge_energy eV\n";
+    print "  target grid:    @range eV ($grid->{count} points)\n";
+    printf "  first GMRES:    %.15g to %.15g eV\n",
+      ($range[0]-$edge_energy)/2, ($range[0]+($grid->{count}-1)*$range[2]-$edge_energy)/2;
+  }
   exit 0;
 }
 
@@ -187,6 +218,12 @@ my $manifest = {
   photon_energy_ev => 0.0 + $photon_energy,
   run_root => File::Spec->abs2rel($run_root, $target),
 };
+if ($grid) {
+  write_t1_grid($target, $grid, $edge_energy);
+  $manifest->{edge_energy_ev} = $edge_energy;
+  $manifest->{target_energy_ev} = $grid;
+  printf "Prepared %d T1 energy pairs for a %.15g eV edge\n", $grid->{count}, $edge_energy;
+}
 write_generated_file(
   File::Spec->catfile($target, 'shg_stage.json'),
   JSON::PP->new->canonical(1)->pretty(1)->encode($manifest),
@@ -196,6 +233,31 @@ print "Standalone core-SHG staging complete: $target\n";
 print "  component:     $component\n";
 print "  core source:   d_core^$right_axis\n";
 print "  selected edge: $edge_index\n";
+
+sub write_t1_grid {
+  my ($dir, $grid, $edge) = @_;
+  my $path = File::Spec->catfile($dir, 'bse.in');
+  open my $in, '<', $path or die "Cannot read $path: $!\n";
+  my @lines = <$in>;
+  close $in;
+  die "Expected native core GMRES header and grid in $path\n"
+    unless @lines >= 6 && $lines[2] =~ /^\s*inv\s*$/
+      && $lines[3] =~ /\S/ && $lines[4] =~ /^\s*(?:list|loop)\s*$/;
+
+  # Preserve the projector, spin-orbit and native solver lines verbatim.
+  my $bse = join('', @lines[0..3]) . sprintf("list\n%d\n", $grid->{count});
+  my $pairs = "# Edge excitation energy: $edge eV\n"
+            . "# Delta_2omega_eV GMRES1_omega_eV GMRES2_2omega_eV physical_omega_eV\n";
+  for my $i (0 .. $grid->{count}-1) {
+    my $delta = $grid->{min} + $i * $grid->{step};
+    my $first = ($delta - $edge) / 2;
+    my $photon = ($delta + $edge) / 2;
+    $bse .= sprintf("%.15g\n", $first);
+    $pairs .= sprintf("%.15g %.15g %.15g %.15g\n", $delta, $first, $delta, $photon);
+  }
+  write_generated_file($path, $bse);
+  write_generated_file(File::Spec->catfile($dir, 'energy_pairs.txt'), $pairs);
+}
 
 sub read_json {
   my ($path) = @_;
@@ -257,10 +319,15 @@ and one Cartesian dipole source for the standalone core-exciton GMRES test.
 Options:
   --component ABC      SHG tensor component; the third label selects d_core^c
   --edge-index N       1-based index in calc.edges (default: 1)
+  --edge-energy EV     nominal edge magnitude (accepts either sign)
+  --energy-range MIN MAX STEP
+                       final T1 detunings in eV, with positive spacing
+                       Supply both options to write energy_pairs.txt and
+                       update only the bse.in grid. Omit both for staging only.
   --photon-energy EV   spectfile energy (inferred when omitted; dipole source
                        is independent of this value)
   --root DIR           completed OCEAN run root (default: current directory)
-  --target DIR         direct child target (default: RUN_ROOT/SHG)
+  --target DIR         direct child target (default: RUN_ROOT/SHG_core)
   --ocean-bin DIR      installed original OCEAN bin directory; otherwise the
                        source-tree meljtv.x is used
   --dry-run            validate and print the selected inputs only
